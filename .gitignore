@@ -1,0 +1,13 @@
+/work/
+/build/
+/验证/
+*.exe
+*.dll
+*.mpq
+*.w3g
+*.w3z
+*.obj
+*.exp
+*.pdb
+*.lib
+*.log
