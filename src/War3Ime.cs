@@ -3,22 +3,18 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
-using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Threading;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("War3 微软拼音启动器")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
 
 internal static class War3Ime
 {
     private const int LimitedQuery = 0x1000;
     private const int AllProcessRights = 0x1fffff;
     private const int DaclInformation = 4;
-    private const string GameExeHash = "EA8F5192EFEDE23F84BC60140C2D4A0085EA68B86F430C1D60C354A555922DEF";
-    private const string GameDllHash = "7FC80921CA832B08CC1629477A37D9AA986F9462D145FF610A8DE1D49838456B";
     private const string Title = "War3 微软拼音启动器";
 
     [DllImport("advapi32.dll", SetLastError=true)]
@@ -50,8 +46,8 @@ internal static class War3Ime
         }
     }
 
-    // Only the exact DACL seen on this game build. Keep all other denied rights
-    // intact. An unlisted SID still has no access to the remaining query bit.
+    // Match the observed restriction independently of the game version.
+    // Preserve all other denied rights and leave unfamiliar ACLs unchanged.
     internal static bool Adjust(RawSecurityDescriptor sd, SecurityIdentifier logon)
     {
         RawAcl acl = sd.DiscretionaryAcl;
@@ -82,36 +78,25 @@ internal static class War3Ime
         return b;
     }
 
-    private static bool Matches(string path, string expected)
+    internal static ProcessStartInfo GameStartInfo(string launcherPath, bool fullscreen)
     {
-        if (!File.Exists(path)) return false;
-        using (SHA256 sha = SHA256.Create())
-        using (FileStream stream = File.OpenRead(path))
-            return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "") == expected;
-    }
-
-    private static string FindGame()
-    {
-        string here = AppDomain.CurrentDomain.BaseDirectory;
-        string installed = Registry.GetValue(
-            @"HKEY_CURRENT_USER\Software\Blizzard Entertainment\Warcraft III", "InstallPath", null) as string;
-        foreach (string folder in new[] { here, installed, @"D:\魔兽争霸3：冰封王座" })
+        // A shortcut or terminal may use a different working directory.
+        string directory = Path.GetDirectoryName(launcherPath);
+        string game = Path.Combine(directory, "War3.exe");
+        if (String.Equals(launcherPath, game, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("请保留原版 War3.exe，不要把启动器改名为 War3.exe。");
+        if (!File.Exists(game))
+            throw new FileNotFoundException("同目录下未找到 War3.exe。请将启动器移到游戏目录，与 War3.exe 放在一起后双击运行。");
+        return new ProcessStartInfo(game, fullscreen ? "" : "-window")
         {
-            if (String.IsNullOrWhiteSpace(folder) || !Path.IsPathRooted(folder) ||
-                folder.StartsWith(@"\\", StringComparison.Ordinal)) continue;
-            string path = Path.Combine(folder, "War3.exe");
-            if (Matches(path, GameExeHash) && Matches(Path.Combine(folder, "Game.dll"), GameDllHash))
-                return path;
-        }
-        throw new InvalidOperationException("未找到已验证的 War3 游戏文件。请将启动器放在本机原来的 War3.exe 和 Game.dll 旁边。若已更换版本，需重新验证。");
+            WorkingDirectory = directory,
+            UseShellExecute = false
+        };
     }
 
-    private static void Launch(string path, bool fullscreen)
+    private static void Launch(ProcessStartInfo info)
     {
         var sid = LogonSid();
-        var info = new ProcessStartInfo(path, fullscreen ? "" : "-window");
-        info.WorkingDirectory = Path.GetDirectoryName(path);
-        info.UseShellExecute = false;
 
         // Retain only the handle returned when starting our child. War3 sets
         // its own DACL during startup, before TSF first requests process info.
@@ -147,13 +132,13 @@ internal static class War3Ime
             if (args.Length != 0 && !fullscreen)
                 throw new ArgumentException("双击启动窗口模式，或使用 --fullscreen 启动全屏模式。");
             bool first;
-            using (var guard = new Mutex(false, @"Local\War3Ime.Start.6387", out first))
+            using (var guard = new Mutex(false, @"Local\War3Ime.Start", out first))
             {
                 if (!first) return 1;
-                if (Process.GetProcessesByName("War3").Length != 0 ||
-                    Process.GetProcessesByName("War3.exe.bak").Length != 0)
+                var info = GameStartInfo(Application.ExecutablePath, fullscreen);
+                if (Process.GetProcessesByName("War3").Length != 0)
                     throw new InvalidOperationException("War3 已在运行。请先正常退出游戏，再双击此启动器。");
-                Launch(FindGame(), fullscreen);
+                Launch(info);
             }
             return 0;
         }

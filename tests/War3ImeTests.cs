@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
 
@@ -23,8 +24,56 @@ internal static class War3ImeTests
               descriptor.GetSddlForm(AccessControlSections.All) == old, name);
     }
 
+    private static void CheckGameDirectory()
+    {
+        string original = Environment.CurrentDirectory;
+        string root = Path.Combine(Path.GetTempPath(), "War3Ime-" + Guid.NewGuid().ToString("N"));
+        string folder = Path.Combine(root, "魔兽争霸 III");
+        string launcher = Path.Combine(folder, "War3IME.exe");
+        string game = Path.Combine(folder, "War3.exe");
+        string library = Path.Combine(folder, "Game.dll");
+        string other = Path.Combine(root, "War3.exe");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            // Only inspect start parameters. The dummy files are never executed.
+            File.WriteAllText(other, "unrelated game");
+            Environment.CurrentDirectory = root;
+            bool missing = false;
+            try { War3Ime.GameStartInfo(launcher, false); }
+            catch (FileNotFoundException) { missing = true; }
+            Check(missing, "no fallback to working directory or installed game");
+
+            File.WriteAllText(game, "first build");
+            var info = War3Ime.GameStartInfo(launcher, false);
+            Check(info.FileName == game, "sibling War3.exe without a separate Game.dll");
+            Check(info.WorkingDirectory == folder, "working directory follows the launcher");
+            Check(info.Arguments == "-window" && !info.UseShellExecute, "direct windowed launch");
+
+            File.WriteAllText(game, "another build");
+            File.WriteAllText(library, "another library");
+            var alternate = War3Ime.GameStartInfo(Path.Combine(folder, "War3微软拼音.exe"), true);
+            Check(alternate.FileName == game && alternate.Arguments == "", "different build and fullscreen mode");
+
+            bool rejected = false;
+            try { War3Ime.GameStartInfo(Path.Combine(folder, "war3.EXE"), false); }
+            catch (InvalidOperationException) { rejected = true; }
+            Check(rejected, "launcher renamed to War3.exe cannot start itself");
+        }
+        finally
+        {
+            Environment.CurrentDirectory = original;
+            File.Delete(other);
+            File.Delete(game);
+            File.Delete(library);
+            Directory.Delete(folder);
+            Directory.Delete(root);
+        }
+    }
+
     public static void Main()
     {
+        CheckGameDirectory();
         var descriptor = new RawSecurityDescriptor(Original);
         Check(War3Ime.Adjust(descriptor, Session), "known game ACL");
         var binary = new byte[descriptor.BinaryLength];

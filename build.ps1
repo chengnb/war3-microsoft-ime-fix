@@ -16,4 +16,4 @@ if ($LASTEXITCODE -ne 0) { throw 'Failed to compile tests.' }
 if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
 & $compiler @flags /target:winexe "/out:$output" $source
 if ($LASTEXITCODE -ne 0) { throw 'Failed to build launcher.' }
-Get-FileHash -LiteralPath $output | Format-List Path, Hash
+Write-Output 'Built War3微软拼音.exe'
