@@ -8,18 +8,18 @@ using System.Security.Principal;
 using System.Threading;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyTitle("War3 微软拼音启动器")]
+[assembly: System.Reflection.AssemblyTitle("War3 微软输入法修复补丁")]
 #if !TEST_BUILD
 [assembly: System.Reflection.AssemblyProduct("War3 Microsoft IME Fix")]
 #endif
-[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.1.0")]
 
 internal static class War3Ime
 {
     private const int LimitedQuery = 0x1000;
     private const int AllProcessRights = 0x1fffff;
     private const int DaclInformation = 4;
-    private const string Title = "War3 微软拼音启动器";
+    private const string Title = "War3 微软输入法修复补丁";
     private const string OriginalName = "War3Original.exe";
 
     [DllImport("advapi32.dll", SetLastError=true)]
@@ -102,7 +102,7 @@ internal static class War3Ime
         string directory = Path.GetDirectoryName(launcherPath);
         string game = Path.Combine(directory, OriginalName);
         if (!File.Exists(game))
-            throw new FileNotFoundException("缺少 War3Original.exe。请将原版 War3.exe 改名为 War3Original.exe，再放入平台版。");
+            throw new FileNotFoundException("缺少 War3Original.exe。请将原版 War3.exe 改名为 War3Original.exe，再将补丁放入同一目录。");
         if (FileVersionInfo.GetVersionInfo(game).ProductName == "War3 Microsoft IME Fix")
             throw new InvalidOperationException("War3Original.exe 必须是原版游戏程序。");
         return new ProcessStartInfo(game, arguments)
