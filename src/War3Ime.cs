@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -8,7 +9,10 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("War3 微软拼音启动器")]
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+#if !TEST_BUILD
+[assembly: System.Reflection.AssemblyProduct("War3 Microsoft IME Fix")]
+#endif
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
 
 internal static class War3Ime
 {
@@ -16,6 +20,7 @@ internal static class War3Ime
     private const int AllProcessRights = 0x1fffff;
     private const int DaclInformation = 4;
     private const string Title = "War3 微软拼音启动器";
+    private const string OriginalName = "War3Original.exe";
 
     [DllImport("advapi32.dll", SetLastError=true)]
     private static extern bool GetKernelObjectSecurity(IntPtr handle, int info, byte[] data, int length, out int needed);
@@ -78,69 +83,80 @@ internal static class War3Ime
         return b;
     }
 
-    internal static ProcessStartInfo GameStartInfo(string launcherPath, bool fullscreen)
+    // Skip the executable token only. ProcessStartInfo supplies the separator.
+    // Re-quoting parsed args would lose the caller's quotes, escapes and spacing.
+    internal static string ArgumentTail(string commandLine)
     {
-        // A shortcut or terminal may use a different working directory.
-        string directory = Path.GetDirectoryName(launcherPath);
-        string game = Path.Combine(directory, "War3.exe");
-        if (String.Equals(launcherPath, game, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("请保留原版 War3.exe，不要把启动器改名为 War3.exe。");
-        if (!File.Exists(game))
-            throw new FileNotFoundException("同目录下未找到 War3.exe。请将启动器移到游戏目录，与 War3.exe 放在一起后双击运行。");
-        return new ProcessStartInfo(game, fullscreen ? "" : "-window")
+        bool quoted = false;
+        for (int i = 0; i < commandLine.Length; ++i)
         {
-            WorkingDirectory = directory,
+            char c = commandLine[i];
+            if (c == '"') quoted = !quoted;
+            if (!quoted && (c == ' ' || c == '\t')) return commandLine.Substring(i + 1);
+        }
+        return "";
+    }
+
+    internal static ProcessStartInfo GameStartInfo(string launcherPath, string arguments)
+    {
+        string directory = Path.GetDirectoryName(launcherPath);
+        string game = Path.Combine(directory, OriginalName);
+        if (!File.Exists(game))
+            throw new FileNotFoundException("缺少 War3Original.exe。请将原版 War3.exe 改名为 War3Original.exe，再放入平台版。");
+        if (FileVersionInfo.GetVersionInfo(game).ProductName == "War3 Microsoft IME Fix")
+            throw new InvalidOperationException("War3Original.exe 必须是原版游戏程序。");
+        return new ProcessStartInfo(game, arguments)
+        {
+            WorkingDirectory = Environment.CurrentDirectory,
             UseShellExecute = false
         };
     }
 
-    private static void Launch(ProcessStartInfo info)
+    private static void Repair(Process p)
     {
         var sid = LogonSid();
-
-        // Retain only the handle returned when starting our child. War3 sets
-        // its own DACL during startup, before TSF first requests process info.
-        using (Process p = Process.Start(info))
+        Stopwatch watch = Stopwatch.StartNew();
+        IntPtr handle = p.Handle;
+        while (watch.ElapsedMilliseconds < 8000 && !p.HasExited)
         {
-            Stopwatch watch = Stopwatch.StartNew();
-            IntPtr handle = p.Handle;
-            while (watch.ElapsedMilliseconds < 8000 && !p.HasExited)
+            RawSecurityDescriptor sd = ReadDacl(handle);
+            if (Adjust(sd, sid))
             {
-                RawSecurityDescriptor sd = ReadDacl(handle);
-                if (Adjust(sd, sid))
-                {
-                    if (!SetKernelObjectSecurity(handle, DaclInformation, Bytes(sd)))
-                        throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-                    if (ReadDacl(handle).GetSddlForm(AccessControlSections.Access) !=
-                        sd.GetSddlForm(AccessControlSections.Access))
-                        throw new InvalidOperationException("未能确认本次启动的输入法兼容设置。");
-                    return;
-                }
-                Thread.Sleep(watch.ElapsedMilliseconds < 500 ? 1 : 25);
+                if (!SetKernelObjectSecurity(handle, DaclInformation, Bytes(sd)))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (ReadDacl(handle).GetSddlForm(AccessControlSections.Access) !=
+                    sd.GetSddlForm(AccessControlSections.Access))
+                    throw new InvalidOperationException("未能确认本次启动的输入法兼容设置。");
+                return;
             }
-            throw new InvalidOperationException(p.HasExited ? "游戏在初始化期间已退出。" :
-                "未检测到已知的输入法限制，本次未做修改。");
+            Thread.Sleep(watch.ElapsedMilliseconds < 500 ? 1 : 25);
+        }
+        throw new InvalidOperationException(p.HasExited ? "游戏在初始化期间已退出。" :
+            "未检测到已知的输入法限制，本次未做修改。");
+    }
+
+    private static int Launch(ProcessStartInfo info)
+    {
+        // Only operate on the handle returned when starting our own child.
+        using (Process game = Process.Start(info))
+        {
+            try { Repair(game); }
+            catch (InvalidOperationException) { }
+            catch (Win32Exception) { }
+
+            // A platform may track this process even when no IME fix is needed.
+            // Never block it with a dialog or replace the game's exit status.
+            game.WaitForExit();
+            return game.ExitCode;
         }
     }
 
     [STAThread]
-    private static int Main(string[] args)
+    private static int Main()
     {
         try
         {
-            bool fullscreen = args.Length == 1 && args[0] == "--fullscreen";
-            if (args.Length != 0 && !fullscreen)
-                throw new ArgumentException("双击启动窗口模式，或使用 --fullscreen 启动全屏模式。");
-            bool first;
-            using (var guard = new Mutex(false, @"Local\War3Ime.Start", out first))
-            {
-                if (!first) return 1;
-                var info = GameStartInfo(Application.ExecutablePath, fullscreen);
-                if (Process.GetProcessesByName("War3").Length != 0)
-                    throw new InvalidOperationException("War3 已在运行。请先正常退出游戏，再双击此启动器。");
-                Launch(info);
-            }
-            return 0;
+            return Launch(GameStartInfo(Application.ExecutablePath, ArgumentTail(Environment.CommandLine)));
         }
         catch (Exception e)
         {
