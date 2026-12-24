@@ -1,9 +1,6 @@
 using System;
-using System.Diagnostics;
-using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
-using System.Threading;
 
 internal static class War3ImeTests
 {
@@ -26,78 +23,9 @@ internal static class War3ImeTests
               descriptor.GetSddlForm(AccessControlSections.All) == old, name);
     }
 
-    private const string TestVariable = "WAR3IME_TEST_TAIL";
-    private const string TestWorkingDirectory = "WAR3IME_TEST_WORKING_DIRECTORY";
-
-    // Stand in for the real game. Compare the actual child command line with
-    // the parent's input independently of the launcher's parsing code.
-    private static int Child(string expected)
+    public static int Main()
     {
-        string self = System.Reflection.Assembly.GetExecutingAssembly().Location;
-        string workingDirectory = Environment.CurrentDirectory.TrimEnd(Path.DirectorySeparatorChar);
-        if (!String.Equals(workingDirectory, Environment.GetEnvironmentVariable(TestWorkingDirectory),
-                           StringComparison.OrdinalIgnoreCase)) return 40;
-        string commandLine = "\"" + self + "\"" + (expected == "" ? "" : " " + expected);
-        if (Environment.CommandLine != commandLine) return 41;
-        Thread.Sleep(200);
-        return 37;
-    }
-
-    private static void RunEntry(string entry, string raw, string name)
-    {
-        var info = new ProcessStartInfo(entry, raw) {
-            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetTempPath()
-        };
-        info.EnvironmentVariables[TestVariable] = "!" + raw;
-        info.EnvironmentVariables[TestWorkingDirectory] = Path.GetFullPath(info.WorkingDirectory)
-            .TrimEnd(Path.DirectorySeparatorChar);
-        using (Process p = Process.Start(info))
-        {
-            if (!p.WaitForExit(10000)) throw new Exception("Timeout: " + name);
-            Check(p.ExitCode == 37, name + " (exit " + p.ExitCode + ")");
-        }
-    }
-
-    private static void CheckPlatform(string binary)
-    {
-        string folder = Path.Combine(Path.GetTempPath(), "War3 中文 " + Guid.NewGuid().ToString("N"));
-        string game = Path.Combine(folder, "War3.exe");
-        string original = Path.Combine(folder, "War3Original.exe");
-        Directory.CreateDirectory(folder);
-        try
-        {
-            File.Copy(binary, game);
-            bool missing = false;
-            try { War3Ime.GameStartInfo(game, ""); }
-            catch (FileNotFoundException) { missing = true; }
-            Check(missing, "missing original");
-
-            File.Copy(binary, original);
-            bool recursive = false;
-            try { War3Ime.GameStartInfo(game, ""); }
-            catch (InvalidOperationException) { recursive = true; }
-            Check(recursive, "reject launcher copied as the original");
-            File.Delete(original);
-
-            File.Copy(System.Reflection.Assembly.GetExecutingAssembly().Location, original);
-            RunEntry(game, "", "empty command line is forwarded");
-            RunEntry(game, "--fullscreen", "literal fullscreen switch, wait and return game exit code");
-            RunEntry(game, "-fullscreen   -adaptive  -window", "platform flags and spacing");
-            RunEntry(game, "-loadfile \"Maps\\中文 地图.w3x\" \"\" \"x\\\"y\" \"end\\\\\"",
-                     "quoted path, empty argument, escapes and trailing backslashes");
-            RunEntry(game, "  -flag\t\"中文\" & | < > %TEMP% ^  ", "no shell expansion or trimming");
-        }
-        finally
-        {
-            File.Delete(game);
-            File.Delete(original);
-            Directory.Delete(folder);
-        }
-    }
-
-    public static int Main(string[] args)
-    {
-        try { return RunTests(args); }
+        try { return RunTests(); }
         catch (Exception e)
         {
             Console.Error.WriteLine(e.GetType().Name + " " + e.Message);
@@ -105,13 +33,11 @@ internal static class War3ImeTests
         }
     }
 
-    private static int RunTests(string[] args)
+    private static int RunTests()
     {
-        string probe = Environment.GetEnvironmentVariable(TestVariable);
-        if (!String.IsNullOrEmpty(probe) && probe.StartsWith("!", StringComparison.Ordinal))
-            return Child(probe.Substring(1));
-        Check(War3Ime.ArgumentTail("\"War 3\".exe\t-a  b") == "-a  b", "partially quoted executable");
-        CheckPlatform(args[0]);
+        Check(RunningGameWindow.MatchesGame("war3", 1, 1), "same-session War3");
+        Check(!RunningGameWindow.MatchesGame("War3", 2, 1), "reject another session");
+        Check(!RunningGameWindow.MatchesGame("War3Loader", 1, 1), "reject other processes");
         var descriptor = new RawSecurityDescriptor(Original);
         Check(War3Ime.Adjust(descriptor, Session), "known game ACL");
         var binary = new byte[descriptor.BinaryLength];

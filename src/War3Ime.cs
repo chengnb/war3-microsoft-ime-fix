@@ -1,18 +1,13 @@
 using System;
 using System.ComponentModel;
-using System.Diagnostics;
-using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
-using System.Threading;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("War3 微软输入法修复补丁")]
-#if !TEST_BUILD
 [assembly: System.Reflection.AssemblyProduct("War3 Microsoft IME Fix")]
-#endif
-[assembly: System.Reflection.AssemblyVersion("1.2.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
 
 internal static class War3Ime
 {
@@ -20,7 +15,6 @@ internal static class War3Ime
     private const int AllProcessRights = 0x1fffff;
     private const int DaclInformation = 4;
     private const string Title = "War3 微软输入法修复补丁";
-    private const string OriginalName = "War3Original.exe";
 
     [DllImport("advapi32.dll", SetLastError=true)]
     private static extern bool GetKernelObjectSecurity(IntPtr handle, int info, byte[] data, int length, out int needed);
@@ -29,7 +23,7 @@ internal static class War3Ime
     [DllImport("advapi32.dll", SetLastError=true)]
     private static extern bool GetTokenInformation(IntPtr token, int type, IntPtr data, int length, out int needed);
 
-    private static SecurityIdentifier LogonSid()
+    internal static SecurityIdentifier LogonSid()
     {
         using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
         {
@@ -67,12 +61,14 @@ internal static class War3Ime
         return true;
     }
 
-    private static RawSecurityDescriptor ReadDacl(IntPtr h)
+    private static RawSecurityDescriptor ReadSecurity(IntPtr h, bool includeOwner)
     {
+        const int OwnerInformation = 1;
+        int info = includeOwner ? DaclInformation | OwnerInformation : DaclInformation;
         byte[] b = new byte[4096];
         int size;
-        if (!GetKernelObjectSecurity(h, DaclInformation, b, b.Length, out size))
-            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        if (!GetKernelObjectSecurity(h, info, b, b.Length, out size))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
         return new RawSecurityDescriptor(b,0);
     }
 
@@ -83,72 +79,18 @@ internal static class War3Ime
         return b;
     }
 
-    // Skip the executable token only. ProcessStartInfo supplies the separator.
-    // Re-quoting parsed args would lose the caller's quotes, escapes and spacing.
-    internal static string ArgumentTail(string commandLine)
+    internal static bool RepairOnce(IntPtr handle, SecurityIdentifier sid, SecurityIdentifier requiredOwner)
     {
-        bool quoted = false;
-        for (int i = 0; i < commandLine.Length; ++i)
-        {
-            char c = commandLine[i];
-            if (c == '"') quoted = !quoted;
-            if (!quoted && (c == ' ' || c == '\t')) return commandLine.Substring(i + 1);
-        }
-        return "";
-    }
-
-    internal static ProcessStartInfo GameStartInfo(string launcherPath, string arguments)
-    {
-        string directory = Path.GetDirectoryName(launcherPath);
-        string game = Path.Combine(directory, OriginalName);
-        if (!File.Exists(game))
-            throw new FileNotFoundException("缺少 War3Original.exe。请将原版 War3.exe 改名为 War3Original.exe，再将补丁放入同一目录。");
-        if (FileVersionInfo.GetVersionInfo(game).ProductName == "War3 Microsoft IME Fix")
-            throw new InvalidOperationException("War3Original.exe 必须是原版游戏程序。");
-        return new ProcessStartInfo(game, arguments)
-        {
-            WorkingDirectory = Environment.CurrentDirectory,
-            UseShellExecute = false
-        };
-    }
-
-    private static void Repair(Process p)
-    {
-        var sid = LogonSid();
-        Stopwatch watch = Stopwatch.StartNew();
-        IntPtr handle = p.Handle;
-        while (watch.ElapsedMilliseconds < 8000 && !p.HasExited)
-        {
-            RawSecurityDescriptor sd = ReadDacl(handle);
-            if (Adjust(sd, sid))
-            {
-                if (!SetKernelObjectSecurity(handle, DaclInformation, Bytes(sd)))
-                    throw new Win32Exception(Marshal.GetLastWin32Error());
-                if (ReadDacl(handle).GetSddlForm(AccessControlSections.Access) !=
-                    sd.GetSddlForm(AccessControlSections.Access))
-                    throw new InvalidOperationException("未能确认本次启动的输入法兼容设置。");
-                return;
-            }
-            Thread.Sleep(watch.ElapsedMilliseconds < 500 ? 1 : 25);
-        }
-        throw new InvalidOperationException(p.HasExited ? "游戏在初始化期间已退出。" :
-            "未检测到已知的输入法限制，本次未做修改。");
-    }
-
-    private static int Launch(ProcessStartInfo info)
-    {
-        // Only operate on the handle returned when starting our own child.
-        using (Process game = Process.Start(info))
-        {
-            try { Repair(game); }
-            catch (InvalidOperationException) { }
-            catch (Win32Exception) { }
-
-            // A platform may track this process even when no IME fix is needed.
-            // Never block it with a dialog or replace the game's exit status.
-            game.WaitForExit();
-            return game.ExitCode;
-        }
+        RawSecurityDescriptor sd = ReadSecurity(handle, true);
+        if (requiredOwner == null || sd.Owner != requiredOwner)
+            throw new InvalidOperationException("游戏进程的所有者与当前用户不同，已停止。");
+        if (!Adjust(sd, sid)) return false;
+        if (!SetKernelObjectSecurity(handle, DaclInformation, Bytes(sd)))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (ReadSecurity(handle, false).GetSddlForm(AccessControlSections.Access) !=
+            sd.GetSddlForm(AccessControlSections.Access))
+            throw new InvalidOperationException("未能确认本次启动的输入法兼容设置。");
+        return true;
     }
 
     [STAThread]
@@ -156,7 +98,12 @@ internal static class War3Ime
     {
         try
         {
-            return Launch(GameStartInfo(Application.ExecutablePath, ArgumentTail(Environment.CommandLine)));
+            Application.EnableVisualStyles();
+            using (var window = new RunningGameWindow())
+            {
+                Application.Run(window);
+                return window.Result;
+            }
         }
         catch (Exception e)
         {
